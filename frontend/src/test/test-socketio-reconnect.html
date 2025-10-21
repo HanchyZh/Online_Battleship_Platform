@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Socket.IO 指数退避重连测试</title>
+  <script src="https://cdn.socket.io/4.6.1/socket.io.min.js"></script>
+  <style>
+    body {
+      font-family: 'SF Mono', Monaco, 'Courier New', monospace;
+      max-width: 1000px;
+      margin: 40px auto;
+      padding: 20px;
+      background: #1e1e1e;
+      color: #d4d4d4;
+    }
+    h1 {
+      color: #4ec9b0;
+      border-bottom: 2px solid #4ec9b0;
+      padding-bottom: 10px;
+    }
+    .status {
+      padding: 15px;
+      margin: 15px 0;
+      border-radius: 8px;
+      font-weight: bold;
+    }
+    .connected { background: #0e5a0e; border-left: 4px solid #4ec9b0; }
+    .disconnected { background: #5a1414; border-left: 4px solid #f48771; }
+    .reconnecting { background: #5a5a1e; border-left: 4px solid #dcdcaa; }
+    .log-container {
+      background: #252526;
+      border: 1px solid #3c3c3c;
+      border-radius: 8px;
+      padding: 15px;
+      height: 500px;
+      overflow-y: auto;
+      font-size: 13px;
+      margin-top: 20px;
+    }
+    .log-entry {
+      padding: 5px 0;
+      border-bottom: 1px solid #333;
+    }
+    .log-time { color: #858585; }
+    .log-success { color: #4ec9b0; }
+    .log-error { color: #f48771; }
+    .log-warning { color: #dcdcaa; }
+    .log-info { color: #9cdcfe; }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 15px;
+      margin: 20px 0;
+    }
+    .metric {
+      background: #252526;
+      padding: 15px;
+      border-radius: 8px;
+      border: 1px solid #3c3c3c;
+    }
+    .metric-label {
+      color: #858585;
+      font-size: 12px;
+      text-transform: uppercase;
+    }
+    .metric-value {
+      font-size: 24px;
+      font-weight: bold;
+      color: #4ec9b0;
+      margin-top: 5px;
+    }
+    button {
+      background: #0e639c;
+      color: white;
+      border: none;
+      padding: 10px 20px;
+      border-radius: 5px;
+      cursor: pointer;
+      font-size: 14px;
+      margin: 5px;
+    }
+    button:hover { background: #1177bb; }
+    button:active { background: #094771; }
+    .instructions {
+      background: #1e3a5f;
+      padding: 15px;
+      border-radius: 8px;
+      border-left: 4px solid #4ec9b0;
+      margin: 20px 0;
+    }
+    .instructions h3 { color: #4ec9b0; margin-top: 0; }
+    .instructions ol { margin: 10px 0; padding-left: 25px; }
+    .instructions li { margin: 8px 0; }
+  </style>
+</head>
+<body>
+  <h1>🔌 Socket.IO 指数退避重连测试</h1>
+  
+  <div id="status" class="status disconnected">
+    ❌ 未连接
+  </div>
+
+  <div class="instructions">
+    <h3>📋 测试步骤</h3>
+    <ol>
+      <li>确保后端服务已启动（<code>http://localhost:3000</code>）</li>
+      <li>点击下方"连接"按钮建立Socket.IO连接</li>
+      <li>在终端停止后端服务：<code>cd backend && pkill -f "nest start"</code></li>
+      <li>观察日志中的指数退避重连尝试（1s → 2s → 4s → 8s → 16s → 30s）</li>
+      <li>重启后端服务并观察重连成功日志</li>
+    </ol>
+    <p><strong>预期行为：</strong>每次重连的延迟时间应该呈指数增长，最大延迟30秒</p>
+  </div>
+
+  <div>
+    <button onclick="connectSocket()">连接 Socket.IO</button>
+    <button onclick="disconnectSocket()">断开连接</button>
+    <button onclick="clearLogs()">清空日志</button>
+  </div>
+
+  <div class="metrics">
+    <div class="metric">
+      <div class="metric-label">连接状态</div>
+      <div class="metric-value" id="connectionState">未连接</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">重连尝试次数</div>
+      <div class="metric-value" id="reconnectAttempts">0</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">总连接时间</div>
+      <div class="metric-value" id="totalUptime">0s</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">下次重连延迟</div>
+      <div class="metric-value" id="nextDelay">-</div>
+    </div>
+  </div>
+
+  <div class="log-container" id="logs"></div>
+
+  <script>
+    let socket = null;
+    let reconnectAttempts = 0;
+    let connectionStartTime = null;
+    let uptimeInterval = null;
+
+    function log(message, type = 'info') {
+      const now = new Date();
+      const time = now.toLocaleTimeString('zh-CN', { hour12: false, fractionalSecondDigits: 3 });
+      const logEntry = document.createElement('div');
+      logEntry.className = 'log-entry';
+      logEntry.innerHTML = `<span class="log-time">[${time}]</span> <span class="log-${type}">${message}</span>`;
+      
+      const logsContainer = document.getElementById('logs');
+      logsContainer.appendChild(logEntry);
+      logsContainer.scrollTop = logsContainer.scrollHeight;
+    }
+
+    function updateStatus(status, message) {
+      const statusEl = document.getElementById('status');
+      statusEl.className = `status ${status}`;
+      statusEl.textContent = message;
+      document.getElementById('connectionState').textContent = message;
+    }
+
+    function updateMetric(id, value) {
+      document.getElementById(id).textContent = value;
+    }
+
+    function calculateExponentialDelay(attempt) {
+      const base = 1000; // 1 second
+      const exponentialDelay = Math.pow(2, attempt - 1) * base;
+      const maxDelay = 30000; // 30 seconds
+      return Math.min(exponentialDelay, maxDelay);
+    }
+
+    function startUptimeTimer() {
+      if (uptimeInterval) clearInterval(uptimeInterval);
+      connectionStartTime = Date.now();
+      uptimeInterval = setInterval(() => {
+        if (connectionStartTime) {
+          const uptime = Math.floor((Date.now() - connectionStartTime) / 1000);
+          updateMetric('totalUptime', `${uptime}s`);
+        }
+      }, 1000);
+    }
+
+    function stopUptimeTimer() {
+      if (uptimeInterval) {
+        clearInterval(uptimeInterval);
+        uptimeInterval = null;
+      }
+      connectionStartTime = null;
+    }
+
+    function connectSocket() {
+      if (socket) {
+        log('⚠️ Socket 已经连接，请先断开', 'warning');
+        return;
+      }
+
+      log('🔌 正在初始化 Socket.IO 连接...', 'info');
+      log('📊 配置参数:', 'info');
+      log('  • reconnectionDelay: 1000ms', 'info');
+      log('  • reconnectionDelayMax: 30000ms', 'info');
+      log('  • reconnectionAttempts: 10', 'info');
+      log('  • randomizationFactor: 0.5', 'info');
+
+      socket = io('http://localhost:3000', {
+        withCredentials: true,
+        transports: ['websocket', 'polling'],
+        reconnection: true,
+        reconnectionAttempts: 10,
+        reconnectionDelay: 1000,
+        reconnectionDelayMax: 30000,
+        randomizationFactor: 0.5,
+        timeout: 20000,
+      });
+
+      reconnectAttempts = 0;
+
+      socket.on('connect', () => {
+        reconnectAttempts = 0;
+        updateStatus('connected', '✅ 已连接');
+        log(`✅ Socket.IO 连接成功! Socket ID: ${socket.id}`, 'success');
+        updateMetric('reconnectAttempts', '0');
+        updateMetric('nextDelay', '-');
+        startUptimeTimer();
+      });
+
+      socket.on('disconnect', (reason) => {
+        updateStatus('disconnected', '❌ 已断开');
+        log(`❌ Socket.IO 断开连接: ${reason}`, 'error');
+        stopUptimeTimer();
+      });
+
+      socket.on('reconnect_attempt', (attempt) => {
+        reconnectAttempts = attempt;
+        const nextDelay = calculateExponentialDelay(attempt + 1);
+        const currentDelay = calculateExponentialDelay(attempt);
+        
+        updateStatus('reconnecting', '🔄 重连中...');
+        log(`🔄 重连尝试 #${attempt}`, 'warning');
+        log(`   当前延迟: ${currentDelay}ms (${(currentDelay/1000).toFixed(1)}s)`, 'warning');
+        log(`   计算公式: min(2^${attempt-1} * 1000, 30000) = ${currentDelay}ms`, 'info');
+        log(`   下次延迟: ~${nextDelay}ms (${(nextDelay/1000).toFixed(1)}s)`, 'info');
+        
+        updateMetric('reconnectAttempts', attempt);
+        updateMetric('nextDelay', `~${(nextDelay/1000).toFixed(1)}s`);
+      });
+
+      socket.on('reconnect', (attempt) => {
+        updateStatus('connected', '✅ 已重连');
+        log(`✅ Socket.IO 重连成功! 总共尝试 ${attempt} 次`, 'success');
+        reconnectAttempts = 0;
+        updateMetric('reconnectAttempts', '0');
+        updateMetric('nextDelay', '-');
+        startUptimeTimer();
+      });
+
+      socket.on('reconnect_failed', () => {
+        updateStatus('disconnected', '❌ 重连失败');
+        log('❌ Socket.IO 重连失败: 已达到最大重连次数', 'error');
+        updateMetric('nextDelay', '放弃');
+      });
+
+      socket.on('error', (error) => {
+        log(`❌ Socket.IO 错误: ${error.message || error}`, 'error');
+      });
+
+      socket.on('connect_error', (error) => {
+        log(`❌ Socket.IO 连接错误 (尝试 ${reconnectAttempts}): ${error.message}`, 'error');
+      });
+    }
+
+    function disconnectSocket() {
+      if (!socket) {
+        log('⚠️ Socket 尚未连接', 'warning');
+        return;
+      }
+
+      log('🔌 手动断开连接...', 'info');
+      socket.disconnect();
+      socket = null;
+      reconnectAttempts = 0;
+      updateStatus('disconnected', '❌ 已断开');
+      updateMetric('reconnectAttempts', '0');
+      updateMetric('nextDelay', '-');
+      stopUptimeTimer();
+    }
+
+    function clearLogs() {
+      document.getElementById('logs').innerHTML = '';
+      log('🗑️ 日志已清空', 'info');
+    }
+
+    // 页面加载时的说明
+    log('👋 欢迎使用 Socket.IO 指数退避重连测试工具', 'success');
+    log('📖 请按照上方说明进行测试', 'info');
+    log('', 'info');
+  </script>
+</body>
+</html>
+

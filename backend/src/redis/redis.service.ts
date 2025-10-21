@@ -18,9 +18,15 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       password: this.configService.get('redis.password'),
       db: this.configService.get('redis.db'),
       retryStrategy: (times: number) => {
-        const delay = Math.min(times * 50, 2000);
+        // Exponential backoff: 2^n * 1000ms, max 30 seconds
+        const exponentialDelay = Math.pow(2, times) * 1000;
+        const delay = Math.min(exponentialDelay, 30000);
+        this.logger.debug(`Redis retry attempt ${times}, delay: ${delay}ms`);
         return delay;
       },
+      maxRetriesPerRequest: 3,
+      enableReadyCheck: true,
+      connectTimeout: 10000,
     };
 
     // Main client
@@ -34,8 +40,12 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       this.logger.log('✅ Connected to Redis');
     });
 
+    this.client.on('reconnecting', (delay: number) => {
+      this.logger.warn(`🔄 Redis reconnecting in ${delay}ms...`);
+    });
+
     this.client.on('error', (err) => {
-      this.logger.error('Redis error:', err);
+      this.logger.error('❌ Redis error:', err.message);
     });
 
     await this.client.ping();
