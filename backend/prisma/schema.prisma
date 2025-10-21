@@ -1,0 +1,95 @@
+// Prisma schema for BattleShip game - Simplified version
+
+generator client {
+  provider = "prisma-client-js"
+  previewFeatures = []
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// User model
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  rooms        Room[]   @relation("RoomPlayers")
+  games        Game[]   @relation("GamePlayers")
+
+  @@index([email])
+  @@map("users")
+}
+
+// Room model
+model Room {
+  id          String     @id @default(uuid())
+  status      String     @default("WAITING")
+  gameId      String?    @map("game_id")
+  createdAt   DateTime   @default(now()) @map("created_at")
+  updatedAt   DateTime   @updatedAt @map("updated_at")
+  lastEmptyAt DateTime?  @map("last_empty_at")
+
+  players     User[]     @relation("RoomPlayers")
+
+  @@index([status])
+  @@index([lastEmptyAt])
+  @@map("rooms")
+}
+
+// Game model
+model Game {
+  id              String     @id @default(uuid())
+  roomId          String     @map("room_id")
+  status          String     @default("ACTIVE")
+  firstPlayerId   String     @map("first_player_id")
+  secondPlayerId  String     @map("second_player_id")
+  currentPlayerId String     @map("current_player_id")
+  winnerPlayerId  String?    @map("winner_player_id")
+  turn            Int        @default(1)
+  createdAt       DateTime   @default(now()) @map("created_at")
+  endedAt         DateTime?  @map("ended_at")
+
+  players         User[]     @relation("GamePlayers")
+
+  @@index([roomId])
+  @@index([status])
+  @@index([firstPlayerId])
+  @@index([secondPlayerId])
+  @@map("games")
+}
+
+// Event model - for event sourcing
+model Event {
+  id        String   @id @default(uuid())
+  gameId    String   @map("game_id")
+  userId    String   @map("user_id")
+  seq       BigInt   @default(autoincrement())
+  turn      Int
+  type      String
+  payload   Json
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([gameId])
+  @@index([seq])
+  @@index([turn])
+  @@index([type])
+  @@map("events")
+}
+
+// GameSnapshot model - periodic state snapshots
+model GameSnapshot {
+  id        String   @id @default(uuid())
+  gameId    String   @map("game_id")
+  turn      Int
+  state     Json
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([gameId, turn])
+  @@index([gameId])
+  @@index([turn])
+  @@map("game_snapshots")
+}

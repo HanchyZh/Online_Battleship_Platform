@@ -1,0 +1,27 @@
+{
+  "name": "battleship-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "install:all": "pnpm install -r",
+    "build:shared": "cd shared && pnpm build",
+    "build:backend": "cd backend && pnpm build",
+    "build:frontend": "cd frontend && pnpm build",
+    "build:all": "pnpm build:shared && pnpm build:backend && pnpm build:frontend",
+    "dev:shared": "cd shared && pnpm dev",
+    "dev:backend": "cd backend && pnpm start:dev",
+    "dev:frontend": "cd frontend && pnpm dev",
+    "db:migrate": "cd backend && pnpm prisma migrate dev",
+    "db:generate": "cd backend && pnpm prisma generate",
+    "db:studio": "cd backend && pnpm prisma studio",
+    "infra:up": "cd infra && docker compose up -d",
+    "infra:down": "cd infra && docker compose down",
+    "test:load": "cd infra/k6 && k6 run load-test.js"
+  },
+  "devDependencies": {
+    "prettier": "^3.1.1"
+  },
+  "dependencies": {
+    "axios": "^1.12.2"
+  }
+}
